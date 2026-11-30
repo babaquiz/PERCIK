@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D Model</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #e9edf2; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  canvas { display: block; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .hud { position: fixed; left: 28px; top: 22px; color: #0B2E6B; pointer-events: none; }
+  .hud h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: 0.14em; }
+  .hud p { margin: 4px 0 0; font-size: 14px; color: #4a5568; }
+  .hint { position: fixed; bottom: 20px; width: 100%; text-align: center; font-size: 13px; color: #6b7280; pointer-events: none; }
+  .err { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; color: #4a5568; font-size: 15px; text-align: center; padding: 24px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div class="hint">Drag to spin · Scroll to zoom</div>
+<div class="err" id="err">The 3D view could not load. Check your internet connection (three.js loads from a CDN) and that WebGL is enabled.</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- Renderer, scene, camera ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.VSMShadowMap;           // soft, blurred shadows
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const BG = 0xe9edf2;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(BG);
+scene.fog = new THREE.Fog(BG, 45, 95);                  // floor fades into the backdrop
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.position.set(15, 10, 19);
+
+// ---------- Lights ----------
+scene.add(new THREE.HemisphereLight(0xffffff, 0xd9e0e8, 0.7));
+
+const key = new THREE.DirectionalLight(0xffffff, 2.0);
+key.position.set(9, 18, 11);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12;   key.shadow.camera.bottom = -12;
+key.shadow.camera.near = 1;   key.shadow.camera.far = 50;
+key.shadow.radius = 12;
+key.shadow.blurSamples = 24;
+key.shadow.bias = -0.0004;
+scene.add(key);
+
+const fill = new THREE.DirectionalLight(0xdfe8ff, 0.6);
+fill.position.set(-12, 7, -8);
+scene.add(fill);
+
+// ---------- Studio floor ----------
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(220, 220),
+  new THREE.MeshStandardMaterial({ color: 0xf1f3f6, roughness: 1, metalness: 0 })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// Soft contact shadow drawn on a canvas (no image files)
+function radialTexture(inner, outer) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grd.addColorStop(0, inner);
+  grd.addColorStop(1, outer);
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 256, 256);
+  return new THREE.CanvasTexture(c);
+}
+const contact = new THREE.Mesh(
+  new THREE.PlaneGeometry(11, 9),
+  new THREE.MeshBasicMaterial({ map: radialTexture('rgba(20,30,50,0.45)', 'rgba(20,30,50,0)'), transparent: true, depthWrite: false })
+);
+contact.rotation.x = -Math.PI / 2;
+contact.position.set(0, 0.01, -0.4);
+scene.add(contact);
+
+// ---------- Materials ----------
+const mat = {
+  body:   new THREE.MeshPhysicalMaterial({ color: 0x0B2E6B, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.4 }),
+  panel:  new THREE.MeshPhysicalMaterial({ color: 0x14408c, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.25 }),
+  dark:   new THREE.MeshStandardMaterial({ color: 0x08111f, roughness: 0.7 }),
+  glass:  new THREE.MeshPhysicalMaterial({ color: 0x060b16, roughness: 0.08, clearcoat: 1, metalness: 0.2 }),
+  metal:  new THREE.MeshStandardMaterial({ color: 0xdfe3e8, metalness: 1, roughness: 0.22 }),
+  plug:   new THREE.MeshStandardMaterial({ color: 0x0a2253, roughness: 0.55 }),
+  red:    new THREE.MeshStandardMaterial({ color: 0xC8102E, roughness: 0.35 }),
+  ring:   new THREE.MeshStandardMaterial({ color: 0xbfc6d0, metalness: 0.8, roughness: 0.3 }),
+};
+
+mat.body.envMapIntensity = 0.55;
+mat.panel.envMapIntensity = 0.7;
+
+function mesh(geo, material, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(geo, material);
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  return m;
+}
+
+// ---------- The SPARK device (units: cm, about 7 × 10 × 5) ----------
+const W = 7, H = 10, D = 5, R = 0.9;
+const device = new THREE.Group();
+scene.add(device);
+
+// Main housing
+device.add(mesh(new RoundedBoxGeometry(W, H, D, 8, R), mat.body));
+
+// Front panel, slightly raised
+const FZ = D / 2;                        // front face
+device.add(mesh(new RoundedBoxGeometry(5.0, 8.0, 0.3, 4, 0.14), mat.panel, 0, 0, FZ));
+const PZ = FZ + 0.15;                    // panel surface
+
+// LED window and three LEDs (green active, amber and red idle)
+device.add(mesh(new RoundedBoxGeometry(3.6, 0.95, 0.12, 3, 0.1), mat.glass, 0, 3.0, PZ + 0.02));
+const ledColors = [0x22e07a, 0xffb020, 0xff3344];
+const leds = ledColors.map((c, i) => {
+  const m = new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: i === 0 ? 1.8 : 0.12, roughness: 0.25 });
+  const led = mesh(new THREE.SphereGeometry(0.22, 32, 16), m, (i - 1) * 1.05, 3.0, PZ + 0.09);
+  led.scale.z = 0.55;
+  device.add(led);
+  return m;
+});
+const glow = new THREE.PointLight(0x22e07a, 0.6, 3.5, 2);
+glow.position.set(-1.05, 3.0, PZ + 0.6);
+device.add(glow);
+
+// Name label drawn on a canvas
+function labelTexture() {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 320;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = '800 168px system-ui, -apple-system, "Segoe UI", Arial, sans-serif';
+  if ('letterSpacing' in g) g.letterSpacing = '22px';
+  g.fillText('PERCIK', 512, 130);
+  g.fillStyle = '#AFC3E3';
+  g.font = '600 46px system-ui, -apple-system, "Segoe UI", Arial, sans-serif';
+  if ('letterSpacing' in g) g.letterSpacing = '10px';
+  g.fillText(' AI  ·  220V', 512, 265);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return t;
+}
+const label = new THREE.Mesh(
+  new THREE.PlaneGeometry(4.3, 1.34),
+  new THREE.MeshStandardMaterial({ map: labelTexture(), transparent: true, roughness: 0.5 })
+);
+label.position.set(0, 1.25, PZ + 0.011);
+device.add(label);
+
+// Red accent line under the label
+device.add(mesh(new RoundedBoxGeometry(2.6, 0.08, 0.04, 2, 0.02), mat.red, 0, 0.35, PZ + 0.02));
+
+// Speaker grill: horizontal slots for the buzzer
+for (let i = 0; i < 5; i++) {
+  device.add(mesh(new RoundedBoxGeometry(3.4 - i * 0.3, 0.2, 0.08, 2, 0.08), mat.dark, 0, -1.3 - i * 0.52, PZ + 0.01));
+}
+
+// Test / reset button on the right side
+const btn = new THREE.Group();
+btn.add(mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.12, 40), mat.ring));
+btn.add(mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.26, 40), mat.red, 0, 0.08, 0));
+btn.rotation.z = -Math.PI / 2;
+btn.position.set(W / 2 + 0.02, 2.4, 0);
+device.add(btn);
+
+// Ventilation slots on both sides
+for (const side of [-1, 1]) {
+  for (let i = 0; i < 5; i++) {
+    device.add(mesh(new RoundedBoxGeometry(0.1, 0.18, 2.6, 2, 0.05), mat.dark, side * (W / 2 + 0.01), -1.2 - i * 0.55, 0));
+  }
+}
+
+// Back: round plug face with two round pins (Indonesian 2-pin plug, 19 mm apart)
+const plugFace = mesh(new THREE.CylinderGeometry(1.9, 2.0, 0.35, 64), mat.plug, 0, 0.6, -FZ - 0.12);
+plugFace.rotation.x = Math.PI / 2;
+device.add(plugFace);
+for (const x of [-0.95, 0.95]) {
+  const pin = mesh(new THREE.CylinderGeometry(0.24, 0.24, 1.9, 32), mat.metal, x, 0.6, -FZ - 0.3 - 0.95);
+  pin.rotation.x = Math.PI / 2;
+  device.add(pin);
+  const tip = mesh(new THREE.SphereGeometry(0.24, 32, 16), mat.metal, x, 0.6, -FZ - 0.3 - 1.9);
+  tip.scale.z = 0.6;
+  device.add(tip);
+}
+
+// Rubber feet so it sits on the floor
+for (const x of [-2.4, 2.4]) for (const z of [-1.6, 1.6]) {
+  device.add(mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.12, 24), mat.dark, x, -H / 2 - 0.06, z));
+}
+
+device.position.y = H / 2 + 0.12;
+
+// ---------- Controls: drag to spin, scroll to zoom, slow auto-turn when idle ----------
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 5, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.enablePan = false;
+controls.minDistance = 9;
+controls.maxDistance = 45;
+controls.maxPolarAngle = Math.PI * 0.48;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 0.7;
+
+let idleTimer;
+controls.addEventListener('start', () => {
+  controls.autoRotate = false;
+  clearTimeout(idleTimer);
+});
+controls.addEventListener('end', () => {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { controls.autoRotate = true; }, 2500);
+});
+
+// ---------- Loop ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const t = clock.getElapsedTime();
+  const pulse = 1.4 + 0.7 * Math.sin(t * 2.2);         // gentle "alive" pulse on the green LED
+  leds[0].emissiveIntensity = pulse;
+  glow.intensity = 0.35 + 0.25 * Math.sin(t * 2.2);
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+<script>
+  // Shows a message if the module script never starts (offline or no WebGL)
+  setTimeout(() => { if (!document.querySelector('canvas')) document.getElementById('err').style.display = 'flex'; }, 6000);
+</script>
+</body>
+</html>
